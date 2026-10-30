@@ -955,7 +955,7 @@ export class MountManagerModal extends Modal {
 
 		pollingIntervalSetting = new Setting(advancedContainer)
 			.setName('Polling interval (ms)')
-			.setDesc('How often to poll the filesystem for changes. Only effective when "use polling" is on. (default: 2000)')
+			.setDesc('How often to poll the filesystem for changes. Only effective when "use polling" is on. (default: 2000). Remote mounts re-list the server at this interval instead (default: 30000, minimum: 5000).')
 			.addText(text => {
 				text.inputEl.type = 'number';
 				text.inputEl.min = '500';
@@ -1254,8 +1254,8 @@ export class MountManagerModal extends Modal {
 					webdavPassword: this.webdavPassword || undefined,
 					visibleFileFilter: this.visibleFileFilter !== 'all' ? this.visibleFileFilter : undefined,
 					watcherDebounceMs: undefined,
-					watcherUsePolling: undefined,
-					watcherPollingIntervalMs: undefined,
+					watcherUsePolling: this.watcherUsePolling || undefined,
+					watcherPollingIntervalMs: this.watcherUsePolling ? this.watcherPollingIntervalMs : undefined,
 					maxFiles: this.maxFiles,
 				},
 				this.editMount?.id,

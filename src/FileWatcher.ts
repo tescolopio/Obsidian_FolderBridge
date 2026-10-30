@@ -7,6 +7,7 @@ import { PathMapper } from './PathMapper';
 import { logger } from './logger';
 import { isVisibleFileInMount, MARKDOWN_EXTENSIONS } from './mountFileFilter';
 import { loadOptionalNodeModule } from './runtimeNode';
+import { RemoteMountPoller, PolledVaultEntry } from './RemoteMountPoller';
 
 const pathMod: typeof import('path') = loadOptionalNodeModule<typeof import('path')>('path') ?? null as never;
 
@@ -21,6 +22,7 @@ export class FileWatcher {
     private isIgnored: (name: string, mount: MountPoint, mountRelativePath?: string) => boolean;
     private watchers: Map<string, Chokidar.FSWatcher> = new Map();
     private watcherTokens = new Map<string, symbol>();
+    private remotePoller: RemoteMountPoller;
 
     /**
      * Chokidar loader — resolved lazily so Node.js fs/events are never loaded on
@@ -62,6 +64,20 @@ export class FileWatcher {
         this.app = app;
         this.pathMapper = pathMapper;
         this.isIgnored = isIgnored;
+        this.remotePoller = new RemoteMountPoller({
+            list: (folderPath) => this.app.vault.adapter.list(folderPath),
+            stat: (path) => this.app.vault.adapter.stat(path),
+            getVaultEntry: (path) => {
+                const entry = this.app.vault.getAbstractFileByPath(path) as { path: string; children?: PolledVaultEntry[] } | null;
+                return entry ? { path: entry.path, children: entry.children?.map(c => ({ path: c.path, children: c.children ? [] : undefined })) } : null;
+            },
+            isIgnored: (name, mount, mountRelativePath) => this.isIgnored(name, mount, mountRelativePath),
+            isSuppressed: (mount) => this.isSuppressed(mount.id) || !!mount.watcherSuppressAllEvents,
+            onChange: async (event, path, stat) => {
+                const vault = this.app.vault as typeof this.app.vault & VaultInternal;
+                if (typeof vault.onChange === 'function') await vault.onChange(event, path, null, stat);
+            },
+        });
     }
 
     private warnWatcherUnavailable(mount: MountPoint, error: unknown): void {
@@ -113,6 +129,15 @@ export class FileWatcher {
      * Start watching a mount point for changes.
      */
     startWatching(mount: MountPoint): void {
+        // Remote mounts (WebDAV, S3, SFTP) have no filesystem to watch. When "use polling"
+        // is on they are re-listed periodically instead. This runs on mobile too, since it
+        // needs no Node.js APIs.
+        const isRemote = mount.mountType === 'webdav' || mount.mountType === 's3' || mount.mountType === 'sftp';
+        if (isRemote) {
+            this.remotePoller.stop(mount);
+            if (mount.watcherUsePolling) this.remotePoller.start(mount);
+        }
+
         // Chokidar requires Node.js fs/events APIs that are unavailable in Obsidian's
         // Capacitor WebView on Android / iOS.  Skip file watching on mobile entirely;
         // the vault is refreshed manually or via WebDAV polling.
@@ -213,6 +238,7 @@ export class FileWatcher {
      * Stop watching a mount point.
      */
     stopWatching(mount: MountPoint): void {
+        this.remotePoller.stop(mount);
         this.watcherTokens.delete(mount.id);
         this.suppressionTokens.delete(mount.id);
         for (const [key, timer] of this.debounceTimers) {
@@ -233,6 +259,7 @@ export class FileWatcher {
      * Stop all active watchers.
      */
     stopAll(): void {
+        this.remotePoller.stopAll();
         this.watcherTokens.clear();
         this.suppressionTokens.clear();
         // Cancel pending debounce timers before closing so they don't fire

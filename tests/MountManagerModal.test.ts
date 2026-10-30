@@ -64,3 +64,31 @@ describe('local mount submission', () => {
         expect(isDirectory).toHaveBeenCalledWith('/fallback');
     });
 });
+
+describe('WebDAV mount submission', () => {
+    function createWebDAVModal(polling: { watcherUsePolling: boolean; watcherPollingIntervalMs?: number }) {
+        const { modal, save } = createModal();
+        Object.assign(modal, {
+            mountType: 'webdav',
+            webdavUrl: 'https://dav.example.invalid',
+            webdavUsername: 'user',
+            webdavPassword: 'secret',
+            virtualPath: 'Shared',
+            realPath: '/',
+            ...polling,
+        });
+        return { modal, save };
+    }
+
+    it('persists the polling settings', async () => {
+        const { modal, save } = createWebDAVModal({ watcherUsePolling: true, watcherPollingIntervalMs: 15000 });
+        await modal.handleSave();
+        expect(save).toHaveBeenCalledWith(expect.objectContaining({ mountType: 'webdav', watcherUsePolling: true, watcherPollingIntervalMs: 15000 }), undefined);
+    });
+
+    it('omits the polling settings when polling is off', async () => {
+        const { modal, save } = createWebDAVModal({ watcherUsePolling: false, watcherPollingIntervalMs: 15000 });
+        await modal.handleSave();
+        expect(save).toHaveBeenCalledWith(expect.objectContaining({ watcherUsePolling: undefined, watcherPollingIntervalMs: undefined }), undefined);
+    });
+});
