@@ -78,6 +78,14 @@ export class VirtualAdapter {
 	 */
 	private onDelete?: (normalizedPath: string) => Promise<void>;
 	/**
+	 * Called after a remote (WebDAV / S3 / SFTP) mount path is renamed or moved.
+	 * Remote mounts have no file watcher, so without this callback Obsidian keeps
+	 * the old path in its in-memory tree and later operations on the file use it.
+	 */
+	private onRename?: (normalizedPath: string, newNormalizedPath: string) => Promise<void>;
+	/** Called after a remote mount folder is created, for the same reason as onRename. */
+	private onCreateFolder?: (normalizedPath: string) => Promise<void>;
+	/**
 	 * The modification time Obsidian has for a vault path, or undefined when
 	 * Obsidian doesn't know the file (set by the plugin from the vault index).
 	 * A write to a path Obsidian doesn't know is a create, and a create must
@@ -103,7 +111,9 @@ export class VirtualAdapter {
 		onMountRootMove: (mount: MountPoint, newVirtualPath: string) => Promise<void>,
 		isIgnored: (name: string, mount: MountPoint, mountRelativePath?: string) => boolean,
 		onModify?: (normalizedPath: string) => Promise<void>,
-		onDelete?: (normalizedPath: string) => Promise<void>
+		onDelete?: (normalizedPath: string) => Promise<void>,
+		onRename?: (normalizedPath: string, newNormalizedPath: string) => Promise<void>,
+		onCreateFolder?: (normalizedPath: string) => Promise<void>
 	) {
 		this.original = original;
 		this.pathMapper = pathMapper;
@@ -115,6 +125,24 @@ export class VirtualAdapter {
 		this.isIgnored = isIgnored;
 		this.onModify = onModify;
 		this.onDelete = onDelete;
+		this.onRename = onRename;
+		this.onCreateFolder = onCreateFolder;
+	}
+
+	private async notifyRename(normalizedPath: string, newNormalizedPath: string): Promise<void> {
+		try {
+			await this.onRename?.(normalizedPath, newNormalizedPath);
+		} catch {
+			// Best-effort only: the rename already succeeded on the backend.
+		}
+	}
+
+	private async notifyCreateFolder(normalizedPath: string): Promise<void> {
+		try {
+			await this.onCreateFolder?.(normalizedPath);
+		} catch {
+			// Best-effort only: the folder already exists on the backend.
+		}
 	}
 
 	private async notifyDelete(normalizedPath: string): Promise<void> {
@@ -1179,18 +1207,21 @@ export class VirtualAdapter {
 			if (webdav) {
 				if (this.dryRun) { logger.debug(`[FolderBridge DryRun] mkdir (webdav) → ${this.toServerPath(normalizedPath, mount)}`); return; }
 				await webdav.mkdir(this.toServerPath(normalizedPath, mount));
+				await this.notifyCreateFolder(normalizedPath);
 				return;
 			}
 			const s3mkdir = this.getS3(mount);
 			if (s3mkdir) {
 				if (this.dryRun) { logger.debug(`[FolderBridge DryRun] mkdir (s3) → ${this.toServerPath(normalizedPath, mount)}`); return; }
 				await s3mkdir.mkdir(this.toServerPath(normalizedPath, mount));
+				await this.notifyCreateFolder(normalizedPath);
 				return;
 			}
 			const sftpMkdir = this.getSFTP(mount);
 			if (sftpMkdir) {
 				if (this.dryRun) { logger.debug(`[FolderBridge DryRun] mkdir (sftp) → ${this.toServerPath(normalizedPath, mount)}`); return; }
 				await sftpMkdir.mkdir(this.toServerPath(normalizedPath, mount));
+				await this.notifyCreateFolder(normalizedPath);
 				return;
 			}
 
@@ -1485,18 +1516,21 @@ export class VirtualAdapter {
 			if (webdavRN) {
 				if (this.dryRun) { logger.debug(`[FolderBridge DryRun] rename (webdav) ${this.toServerPath(normalizedPath, srcMount)} → ${this.toServerPath(newNormalizedPath, dstMount)}`); return; }
 				await webdavRN.rename(this.toServerPath(normalizedPath, srcMount), this.toServerPath(newNormalizedPath, dstMount));
+				await this.notifyRename(normalizedPath, newNormalizedPath);
 				return;
 			}
 			const s3RN = this.getS3(srcMount);
 			if (s3RN) {
 				if (this.dryRun) { logger.debug(`[FolderBridge DryRun] rename (s3) ${this.toServerPath(normalizedPath, srcMount)} → ${this.toServerPath(newNormalizedPath, dstMount)}`); return; }
 				await s3RN.rename(this.toServerPath(normalizedPath, srcMount), this.toServerPath(newNormalizedPath, dstMount));
+				await this.notifyRename(normalizedPath, newNormalizedPath);
 				return;
 			}
 			const sftpRN = this.getSFTP(srcMount);
 			if (sftpRN) {
 				if (this.dryRun) { logger.debug(`[FolderBridge DryRun] rename (sftp) ${this.toServerPath(normalizedPath, srcMount)} → ${this.toServerPath(newNormalizedPath, dstMount)}`); return; }
 				await sftpRN.rename(this.toServerPath(normalizedPath, srcMount), this.toServerPath(newNormalizedPath, dstMount));
+				await this.notifyRename(normalizedPath, newNormalizedPath);
 				return;
 			}
 			this.assertAllowed(srcReal);
